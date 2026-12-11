@@ -615,5 +615,7 @@ async def creajuego(
 # INICIAR BOT
 # ==========================================
 
-bot.run(TOKEN)
+@bot.command()
+async def prueba(ctx):
+    await ctx.send("¡El sistema de comandos funciona!")bot.run(TOKEN)
     
