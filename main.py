@@ -1,4 +1,3 @@
-
 import os
 import re
 import json
@@ -12,6 +11,7 @@ from pathlib import Path
 from datetime import datetime
 from discord.ext import commands
 from google import genai
+from xml.etree import ElementTree as ET
 
 
 # ==========================================
@@ -22,7 +22,7 @@ TOKEN = os.getenv("DISCORD_TOKEN")
 GEMINI_KEY = os.getenv("GEMINI_API_KEY")
 
 if not TOKEN or not GEMINI_KEY:
-    raise ValueError("Faltan las claves de configuración.")
+    raise ValueError("Faltan DISCORD_TOKEN o GEMINI_API_KEY.")
 
 MODEL = "gemini-3.5-flash-lite"
 
@@ -30,9 +30,11 @@ DATA_PATH = Path("/data")
 DATA_PATH.mkdir(parents=True, exist_ok=True)
 
 DB_PATH = DATA_PATH / "mizuki_memory.db"
-
 PROJECTS_PATH = DATA_PATH / "proyectos"
 PROJECTS_PATH.mkdir(parents=True, exist_ok=True)
+
+MAX_PROJECT_FILES = 40
+MAX_PROJECT_BYTES = 3_000_000
 
 
 # ==========================================
@@ -60,7 +62,6 @@ def obtener_historial(usuario):
             ORDER BY id DESC
             LIMIT 12
         """, (usuario,)).fetchall()
-
     return list(reversed(filas))
 
 
@@ -115,7 +116,7 @@ Utiliza el historial disponible para recordar conversaciones.
 @bot.event
 async def on_ready():
     print(f"Mizuki conectado como {bot.user}")
-    print("Sistema de proyectos preparado.")
+    print("Motor de proyectos mejorado y listo.")
 
 
 # ==========================================
@@ -134,10 +135,7 @@ async def responder(ctx, mensaje):
             prompt = PERSONALIDAD + "\n\n"
 
             for rol, contenido in historial:
-                nombre = (
-                    "Usuario" if rol == "user"
-                    else "Mizuki"
-                )
+                nombre = "Usuario" if rol == "user" else "Mizuki"
                 prompt += f"{nombre}: {contenido}\n"
 
             prompt += f"Usuario: {mensaje}\nMizuki:"
@@ -148,23 +146,13 @@ async def responder(ctx, mensaje):
                 contents=prompt
             )
 
-            texto = (
-                respuesta.text
-                or "No pude generar una respuesta."
-            )
+            texto = respuesta.text or "No pude generar una respuesta."
 
             await asyncio.to_thread(
-                guardar_mensaje,
-                usuario,
-                "user",
-                mensaje
+                guardar_mensaje, usuario, "user", mensaje
             )
-
             await asyncio.to_thread(
-                guardar_mensaje,
-                usuario,
-                "assistant",
-                texto
+                guardar_mensaje, usuario, "assistant", texto
             )
 
             for inicio in range(0, len(texto), 1900):
@@ -196,7 +184,6 @@ async def on_message(message):
 
     if coincidencia:
         mensaje = contenido[coincidencia.end():].strip()
-
         if mensaje:
             ctx = await bot.get_context(message)
             await responder(ctx, mensaje)
@@ -210,17 +197,13 @@ async def on_message(message):
 
 @bot.command()
 async def hola(ctx):
-    await ctx.send(
-        f"¡Hola, {ctx.author.mention}! Soy Mizuki."
-    )
+    await ctx.send(f"¡Hola, {ctx.author.mention}! Soy Mizuki.")
 
 
 @bot.command()
 async def juego(ctx):
     opciones = ["Piedra", "Papel", "Tijera"]
-    await ctx.send(
-        f"Elegí: **{random.choice(opciones)}**"
-    )
+    await ctx.send(f"Elegí: **{random.choice(opciones)}**")
 
 
 @bot.command()
@@ -237,151 +220,125 @@ async def borrarmemoria(ctx, confirmacion=""):
         )
         return
 
-    usuario = str(ctx.author.id)
-
     await asyncio.to_thread(
-        borrar_historial, usuario
+        borrar_historial, str(ctx.author.id)
     )
-
-    await ctx.send(
-        "Tu historial guardado ha sido borrado."
-    )
+    await ctx.send("Tu historial guardado ha sido borrado.")
 
 
 # ==========================================
-# 8. MOTOR DE CREACION DE PROYECTOS
+# 8. MOTOR GENERADOR DE PROYECTOS
 # ==========================================
 
 def limpiar_nombre(nombre):
-    nombre = re.sub(
-        r"[^a-zA-Z0-9_-]",
-        "_",
-        str(nombre)
-    )
-
+    nombre = re.sub(r"[^a-zA-Z0-9_-]", "_", str(nombre))
     return nombre[:40] or "Proyecto_Mizuki"
 
 
 def extraer_json(texto):
     texto = texto.strip()
-
-    texto = re.sub(
-        r"^```(?:json)?\s*",
-        "",
-        texto
-    )
-
-    texto = re.sub(
-        r"\s*```$",
-        "",
-        texto
-    )
+    texto = re.sub(r"^```(?:json)?\s*", "", texto)
+    texto = re.sub(r"\s*```$", "", texto)
 
     inicio = texto.find("{")
     final = texto.rfind("}")
 
-    if inicio == -1 or final == -1:
-        raise ValueError("Gemini no devolvió un JSON válido.")
+    if inicio < 0 or final < 0:
+        raise ValueError("Gemini no devolvió JSON válido.")
 
     datos = json.loads(texto[inicio:final + 1])
-
     if not isinstance(datos, dict):
-        raise ValueError("Formato de proyecto incorrecto.")
-
+        raise ValueError("La respuesta del generador no es un objeto JSON.")
     return datos
 
 
-def generar_archivos(tipo, descripcion):
-
+def instrucciones_proyecto(tipo, descripcion):
     if tipo == "android":
-        instrucciones = """
-Crea una aplicación Android nativa utilizando
-Kotlin y Jetpack Compose.
+        return """
+Genera una aplicación Android NATIVA completa con Kotlin y Jetpack Compose.
+El proyecto debe abrirse en Android Studio y poder compilarse con Gradle.
 
-Incluye:
+Archivos mínimos:
 - settings.gradle.kts
 - build.gradle.kts
+- gradle.properties
 - app/build.gradle.kts
 - app/src/main/AndroidManifest.xml
-- MainActivity.kt
-- Todos los archivos necesarios.
-- README.md con instrucciones.
+- app/src/main/java/com/mizuki/app/MainActivity.kt
+- app/src/main/res/values/strings.xml
+- app/src/main/res/values/themes.xml
+- app/proguard-rules.pro
+- README.md
 
-Utiliza versiones compatibles de Gradle y Android.
-Implementa las funciones solicitadas por el usuario.
+Reglas Android:
+- Usa namespace y applicationId: com.mizuki.app
+- Usa una configuración coherente de Android Gradle Plugin, Kotlin y Compose.
+- Usa compileSdk 35, minSdk 23 y targetSdk 35.
+- No declares iconos mipmap si no proporcionas esos recursos.
+- No hagas referencia a archivos que no incluyas.
+- Incluye imports completos y código Kotlin compilable.
+- No uses APIs inexistentes ni pseudocódigo.
+- No dejes botones decorativos sin acción.
+- Implementa todas las funciones que el usuario solicite.
+- Para una calculadora, implementa operaciones reales, decimales,
+  precedencia matemática, paréntesis, porcentaje, borrar y resultado.
+- Si una función no puede implementarse, explícalo en README; no simules que funciona.
+- Incluye instrucciones para abrir y compilar el proyecto.
 """
 
     elif tipo == "2d":
-        instrucciones = """
-Crea un videojuego 2D utilizando Godot 4.
-
-Incluye:
-- project.godot
-- Escena principal .tscn
-- Scripts GDScript.
-- Escenas adicionales necesarias.
-- Interfaz cuando corresponda.
-- README.md.
-
-El juego debe tener mecánicas funcionales.
+        return """
+Genera un videojuego 2D completo para Godot 4.
+Incluye project.godot, escenas .tscn, scripts GDScript y README.md.
+Los nodos, rutas de escenas y nombres de scripts deben coincidir.
+Incluye controles y mecánicas funcionales. No uses pseudocódigo.
 """
 
     elif tipo == "3d":
-        instrucciones = """
-Crea un videojuego 3D utilizando Godot 4.
-
-Incluye:
-- project.godot
-- Escena 3D principal .tscn
-- Scripts GDScript.
-- Cámara e iluminación.
-- Escenario y elementos necesarios.
-- README.md.
-
-El juego debe tener mecánicas funcionales.
+        return """
+Genera un videojuego 3D completo para Godot 4.
+Incluye project.godot, escena principal, scripts GDScript y README.md.
+Los nodos, rutas de escenas y nombres de scripts deben coincidir.
+Incluye cámara, iluminación, controles y mecánicas funcionales.
+No uses pseudocódigo.
 """
 
-    else:
-        raise ValueError("Tipo de proyecto desconocido.")
+    raise ValueError("Tipo de proyecto desconocido.")
+
+
+def generar_archivos(tipo, descripcion):
+    instrucciones = instrucciones_proyecto(tipo, descripcion)
 
     prompt = f"""
-Eres el motor de programación de Mizuki.
-
-Debes crear un proyecto completo y organizado.
+Eres el motor de desarrollo de software de Mizuki.
+Crea un proyecto real, coherente, completo y organizado.
 
 TIPO:
 {tipo}
 
-DESCRIPCIÓN DEL USUARIO:
+SOLICITUD:
 {descripcion}
 
-INSTRUCCIONES:
+REQUISITOS:
 {instrucciones}
 
-REGLAS:
-1. Devuelve exclusivamente JSON válido.
-2. No utilices Markdown.
-3. Cada archivo debe tener ruta y contenido completo.
-4. No utilices rutas absolutas.
-5. No utilices rutas que contengan '..'.
-6. No generes archivos binarios.
-7. No incluyas contraseñas ni claves API.
-8. No inventes dependencias innecesarias.
-9. Incluye los archivos esenciales.
-10. No omitas archivos por resumir el proyecto.
-11. Mantén el código coherente entre archivos.
-
-FORMATO:
-
+REGLAS DE SALIDA:
+1. Devuelve exclusivamente JSON válido, sin Markdown.
+2. Formato exacto:
 {{
-  "project_name": "NombreDelProyecto",
+  "project_name": "NombreProyecto",
   "files": [
-    {{
-      "path": "README.md",
-      "content": "Contenido completo"
-    }}
+    {{"path": "README.md", "content": "texto completo"}}
   ]
 }}
+3. Cada archivo debe contener su contenido completo.
+4. No uses rutas absolutas, '..', rutas de Windows ni archivos binarios.
+5. No incluyas tokens, contraseñas ni claves API.
+6. No omitas archivos necesarios para resumir la respuesta.
+7. No escribas comentarios que sustituyan implementaciones.
+8. No crees botones que no hagan nada.
+9. Revisa mentalmente que imports, paquetes, recursos y rutas coincidan.
+10. El proyecto debe corresponder exactamente a la solicitud del usuario.
 """
 
     respuesta = ai.models.generate_content(
@@ -390,17 +347,122 @@ FORMATO:
     )
 
     if not respuesta.text:
-        raise ValueError("Gemini no devolvió contenido.")
+        raise ValueError("Gemini devolvió una respuesta vacía.")
 
     return extraer_json(respuesta.text)
 
 
 # ==========================================
-# 9. GUARDAR Y COMPRIMIR PROYECTOS
+# 9. VALIDACION Y REPARACION ANDROID
 # ==========================================
 
-def guardar_proyecto(datos, usuario):
+def validar_y_completar_android(carpeta):
+    """
+    Comprueba los archivos Android mínimos y corrige referencias
+    comunes a recursos que no existen. No sustituye una compilación real.
+    """
+    requeridos = [
+        "settings.gradle.kts",
+        "build.gradle.kts",
+        "gradle.properties",
+        "app/build.gradle.kts",
+        "app/src/main/AndroidManifest.xml",
+        "app/src/main/java/com/mizuki/app/MainActivity.kt"
+    ]
 
+    faltantes = [
+        archivo for archivo in requeridos
+        if not (carpeta / archivo).is_file()
+    ]
+
+    if faltantes:
+        raise ValueError(
+            "El proyecto Android está incompleto. Faltan: "
+            + ", ".join(faltantes)
+        )
+
+    # Gradle properties comunes para proyectos AndroidX y memoria Gradle.
+    gradle_props = carpeta / "gradle.properties"
+    contenido_props = gradle_props.read_text(encoding="utf-8")
+    if "android.useAndroidX=true" not in contenido_props:
+        contenido_props += "\nandroid.useAndroidX=true\n"
+    if "org.gradle.jvmargs=" not in contenido_props:
+        contenido_props += (
+            "\norg.gradle.jvmargs=-Xmx2g -Dfile.encoding=UTF-8\n"
+        )
+    gradle_props.write_text(contenido_props, encoding="utf-8")
+
+    # Archivo ProGuard vacío si el proyecto lo requiere.
+    proguard = carpeta / "app/proguard-rules.pro"
+    if not proguard.exists():
+        proguard.write_text("# Reglas ProGuard del proyecto.\n", encoding="utf-8")
+
+    # Corrige iconos declarados en el Manifest que no existen.
+    manifest = carpeta / "app/src/main/AndroidManifest.xml"
+    try:
+        tree = ET.parse(manifest)
+        root = tree.getroot()
+        android_ns = "{http://schemas.android.com/apk/res/android}"
+
+        app = root.find("application")
+        if app is not None:
+            for attr in ("icon", "roundIcon"):
+                valor = app.attrib.get(android_ns + attr, "")
+                if valor.startswith("@mipmap/") or valor.startswith("@drawable/"):
+                    recurso = valor.split("/", 1)[1]
+                    encontrados = list(
+                        (carpeta / "app/src/main/res").glob(f"*/{recurso}.*")
+                    )
+                    if not encontrados:
+                        del app.attrib[android_ns + attr]
+
+        tree.write(
+            manifest,
+            encoding="utf-8",
+            xml_declaration=True
+        )
+    except ET.ParseError as error:
+        raise ValueError(f"AndroidManifest.xml no es XML válido: {error}")
+
+    # Crea recursos básicos solo si faltan.
+    values = carpeta / "app/src/main/res/values"
+    values.mkdir(parents=True, exist_ok=True)
+
+    strings = values / "strings.xml"
+    if not strings.exists():
+        strings.write_text(
+            """<resources>
+    <string name="app_name">Aplicación Mizuki</string>
+</resources>
+""",
+            encoding="utf-8"
+        )
+
+    themes = values / "themes.xml"
+    if not themes.exists():
+        themes.write_text(
+            """<resources>
+    <style name="Theme.Mizuki" parent="android:style/Theme.Material.Light.NoActionBar" />
+</resources>
+""",
+            encoding="utf-8"
+        )
+
+    # Revisa que exista al menos un archivo Kotlin.
+    kotlin_files = list(
+        (carpeta / "app/src/main/java").rglob("*.kt")
+    )
+    if not kotlin_files:
+        raise ValueError("No se encontró ningún archivo Kotlin.")
+
+    return True
+
+
+# ==========================================
+# 10. GUARDAR Y COMPRIMIR PROYECTOS
+# ==========================================
+
+def guardar_proyecto(datos, usuario, tipo):
     nombre = limpiar_nombre(
         datos.get("project_name", "Proyecto_Mizuki")
     )
@@ -410,38 +472,28 @@ def guardar_proyecto(datos, usuario):
     if not isinstance(archivos, list) or not archivos:
         raise ValueError("El proyecto no contiene archivos.")
 
-    if len(archivos) > 30:
-        raise ValueError("Demasiados archivos.")
+    if len(archivos) > MAX_PROJECT_FILES:
+        raise ValueError("El proyecto contiene demasiados archivos.")
 
     fecha = datetime.now().strftime("%Y%m%d_%H%M%S")
-
-    carpeta = PROJECTS_PATH / (
-        f"{usuario}_{nombre}_{fecha}"
-    )
+    carpeta = PROJECTS_PATH / f"{usuario}_{nombre}_{fecha}"
+    zip_path = PROJECTS_PATH / f"{usuario}_{nombre}_{fecha}.zip"
 
     carpeta.mkdir(parents=True, exist_ok=False)
-
-    zip_path = PROJECTS_PATH / (
-        f"{usuario}_{nombre}_{fecha}.zip"
-    )
 
     total = 0
     rutas = set()
 
     try:
         for archivo in archivos:
-
             if not isinstance(archivo, dict):
-                raise ValueError("Archivo inválido.")
+                raise ValueError("Un archivo generado tiene formato incorrecto.")
 
             ruta_original = archivo.get("path", "")
             contenido = archivo.get("content", "")
 
-            if (
-                not isinstance(ruta_original, str)
-                or not isinstance(contenido, str)
-            ):
-                raise ValueError("Contenido inválido.")
+            if not isinstance(ruta_original, str) or not isinstance(contenido, str):
+                raise ValueError("Ruta o contenido de archivo inválido.")
 
             ruta = Path(ruta_original)
 
@@ -453,36 +505,27 @@ def guardar_proyecto(datos, usuario):
                 or ":" in ruta_original
                 or not ruta.parts
             ):
-                raise ValueError("Ruta no permitida.")
+                raise ValueError("Se detectó una ruta de archivo no permitida.")
 
             if ruta_original in rutas:
-                raise ValueError("Archivo duplicado.")
+                raise ValueError(f"Archivo duplicado: {ruta_original}")
 
             rutas.add(ruta_original)
-
             total += len(contenido.encode("utf-8"))
 
-            if total > 2_000_000:
-                raise ValueError("Proyecto demasiado grande.")
+            if total > MAX_PROJECT_BYTES:
+                raise ValueError("El proyecto supera el límite de tamaño.")
 
             destino = carpeta.joinpath(*ruta.parts)
+            destino.parent.mkdir(parents=True, exist_ok=True)
+            destino.write_text(contenido, encoding="utf-8")
 
-            destino.parent.mkdir(
-                parents=True,
-                exist_ok=True
-            )
-
-            destino.write_text(
-                contenido,
-                encoding="utf-8"
-            )
+        if tipo == "android":
+            validar_y_completar_android(carpeta)
 
         with zipfile.ZipFile(
-            zip_path,
-            "w",
-            zipfile.ZIP_DEFLATED
+            zip_path, "w", zipfile.ZIP_DEFLATED
         ) as zip_file:
-
             for archivo in carpeta.rglob("*"):
                 if archivo.is_file():
                     zip_file.write(
@@ -495,32 +538,26 @@ def guardar_proyecto(datos, usuario):
     except Exception:
         if zip_path.exists():
             zip_path.unlink()
-
         raise
 
 
 # ==========================================
-# 10. GENERADOR DE PROYECTOS
+# 11. CREAR Y ENVIAR PROYECTOS
 # ==========================================
 
 async def crear_proyecto(ctx, tipo, descripcion):
-
     mensaje = await ctx.send(
-        "🛠️ Mizuki está creando tu proyecto. "
-        "Espera un momento..."
+        "🛠️ Mizuki está diseñando tu proyecto. "
+        "Voy a comprobar sus archivos antes de enviarlo..."
     )
 
     try:
         datos = await asyncio.to_thread(
-            generar_archivos,
-            tipo,
-            descripcion
+            generar_archivos, tipo, descripcion
         )
 
         zip_path, cantidad = await asyncio.to_thread(
-            guardar_proyecto,
-            datos,
-            ctx.author.id
+            guardar_proyecto, datos, ctx.author.id, tipo
         )
 
         limite = (
@@ -532,23 +569,24 @@ async def crear_proyecto(ctx, tipo, descripcion):
         if zip_path.stat().st_size > limite:
             await mensaje.edit(
                 content=(
-                    "⚠️ El proyecto se creó, pero el ZIP "
-                    "supera el límite de archivos de Discord."
+                    "⚠️ El proyecto se generó, pero el ZIP supera "
+                    "el límite de adjuntos de este servidor."
                 )
             )
             return
 
-        nombre = datos.get(
-            "project_name",
-            "Proyecto Mizuki"
-        )
+        nombre = datos.get("project_name", "Proyecto Mizuki")
 
         await mensaje.edit(
-            content=f"✅ Proyecto creado: **{nombre}**"
+            content=(
+                f"✅ Proyecto **{nombre}** generado.\n"
+                f"📁 Archivos incluidos: **{cantidad}**\n"
+                "⚠️ La estructura fue revisada, pero todavía "
+                "no se ha compilado ni probado en un dispositivo."
+            )
         )
 
         await ctx.send(
-            f"📦 Archivos generados: **{cantidad}**",
             file=discord.File(
                 str(zip_path),
                 filename=zip_path.name
@@ -556,57 +594,38 @@ async def crear_proyecto(ctx, tipo, descripcion):
         )
 
     except Exception as error:
-        print(f"Error creando proyecto: {error}")
-
+        print(f"Error creando proyecto ({tipo}): {error}")
         await mensaje.edit(
             content=(
-                "❌ No pude crear el proyecto. "
-                "Revisa los registros de FadeHost."
+                "❌ No pude terminar el proyecto.\n"
+                f"**Motivo:** {str(error)[:700]}\n"
+                "Revisa también los registros de FadeHost."
             )
         )
 
 
 # ==========================================
-# 11. COMANDO PARA APLICACIONES ANDROID
+# 12. COMANDOS DE PROYECTOS
 # ==========================================
 
 @bot.command()
 async def crearapp(ctx, *, descripcion):
+    await crear_proyecto(ctx, "android", descripcion)
 
-    await crear_proyecto(
-        ctx,
-        "android",
-        descripcion
-    )
-
-
-# ==========================================
-# 12. COMANDO PARA VIDEOJUEGOS
-# ==========================================
 
 @bot.command()
-async def creajuego(
-    ctx,
-    tipo="2d",
-    *,
-    descripcion
-):
-
+async def creajuego(ctx, tipo="2d", *, descripcion):
     tipo = tipo.lower()
 
     if tipo not in ("2d", "3d"):
         await ctx.send(
-            "Usa estos formatos:\n"
+            "Usa:\n"
             "`!creajuego 2d descripción`\n"
             "`!creajuego 3d descripción`"
         )
         return
 
-    await crear_proyecto(
-        ctx,
-        tipo,
-        descripcion
-    )
+    await crear_proyecto(ctx, tipo, descripcion)
 
 
 # ==========================================
@@ -615,9 +634,7 @@ async def creajuego(
 
 @bot.command()
 async def prueba(ctx):
-    await ctx.send(
-        "✅ El sistema de comandos de Mizuki funciona."
-    )
+    await ctx.send("✅ El sistema de comandos de Mizuki funciona.")
 
 
 # ==========================================
@@ -626,21 +643,15 @@ async def prueba(ctx):
 
 @bot.event
 async def on_command_error(ctx, error):
-
     if isinstance(error, commands.CommandNotFound):
         return
 
     if isinstance(error, commands.MissingRequiredArgument):
-        await ctx.send(
-            "⚠️ Faltan datos. Escribe el comando y su descripción."
-        )
+        await ctx.send("⚠️ Faltan datos. Escribe el comando y su descripción.")
         return
 
     print(f"Error de comando: {error}")
-
-    await ctx.send(
-        "⚠️ Ocurrió un error al ejecutar ese comando."
-    )
+    await ctx.send("⚠️ Ocurrió un error al ejecutar ese comando.")
 
 
 # ==========================================
