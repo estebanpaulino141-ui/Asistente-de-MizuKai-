@@ -1,10 +1,10 @@
 
 import os
 import re
+import json
 import random
 import asyncio
 import sqlite3
-import json
 import zipfile
 import discord
 
@@ -15,20 +15,16 @@ from google import genai
 
 
 # ==========================================
-# CONFIGURACION
+# 1. CONFIGURACION
 # ==========================================
 
 TOKEN = os.getenv("DISCORD_TOKEN")
 GEMINI_KEY = os.getenv("GEMINI_API_KEY")
 
 if not TOKEN or not GEMINI_KEY:
-    raise ValueError("Faltan las claves de configuración")
+    raise ValueError("Faltan las claves de configuración.")
 
 MODEL = "gemini-3.5-flash-lite"
-
-# ==========================================
-# RUTAS Y ALMACENAMIENTO
-# ==========================================
 
 DATA_PATH = Path("/data")
 DATA_PATH.mkdir(parents=True, exist_ok=True)
@@ -40,7 +36,7 @@ PROJECTS_PATH.mkdir(parents=True, exist_ok=True)
 
 
 # ==========================================
-# MEMORIA PERMANENTE
+# 2. MEMORIA SQLITE
 # ==========================================
 
 def iniciar_base_datos():
@@ -57,27 +53,23 @@ def iniciar_base_datos():
 
 def obtener_historial(usuario):
     with sqlite3.connect(DB_PATH) as conn:
-        filas = conn.execute(
-            """
-            SELECT rol, contenido FROM mensajes
+        filas = conn.execute("""
+            SELECT rol, contenido
+            FROM mensajes
             WHERE usuario = ?
-            ORDER BY id DESC LIMIT 12
-            """,
-            (usuario,)
-        ).fetchall()
+            ORDER BY id DESC
+            LIMIT 12
+        """, (usuario,)).fetchall()
 
     return list(reversed(filas))
 
 
 def guardar_mensaje(usuario, rol, contenido):
     with sqlite3.connect(DB_PATH) as conn:
-        conn.execute(
-            """
+        conn.execute("""
             INSERT INTO mensajes (usuario, rol, contenido)
             VALUES (?, ?, ?)
-            """,
-            (usuario, rol, contenido)
-        )
+        """, (usuario, rol, contenido))
 
 
 def borrar_historial(usuario):
@@ -92,7 +84,7 @@ iniciar_base_datos()
 
 
 # ==========================================
-# DISCORD Y GEMINI
+# 3. DISCORD Y GEMINI
 # ==========================================
 
 intents = discord.Intents.all()
@@ -106,7 +98,7 @@ ai = genai.Client(api_key=GEMINI_KEY)
 
 
 # ==========================================
-# PERSONALIDAD DE MIZUKI
+# 4. PERSONALIDAD
 # ==========================================
 
 PERSONALIDAD = """
@@ -123,58 +115,70 @@ Utiliza el historial disponible para recordar conversaciones.
 @bot.event
 async def on_ready():
     print(f"Mizuki conectado como {bot.user}")
+    print("Sistema de proyectos preparado.")
 
 
 # ==========================================
-# FUNCION PRINCIPAL DE IA
+# 5. CONVERSACION CON GEMINI
 # ==========================================
 
 async def responder(ctx, mensaje):
-    await ctx.typing()
+    async with ctx.typing():
+        usuario = str(ctx.author.id)
 
-    usuario = str(ctx.author.id)
+        try:
+            historial = await asyncio.to_thread(
+                obtener_historial, usuario
+            )
 
-    try:
-        historial = await asyncio.to_thread(
-            obtener_historial, usuario
-        )
+            prompt = PERSONALIDAD + "\n\n"
 
-        prompt = PERSONALIDAD + "\n\n"
+            for rol, contenido in historial:
+                nombre = (
+                    "Usuario" if rol == "user"
+                    else "Mizuki"
+                )
+                prompt += f"{nombre}: {contenido}\n"
 
-        for rol, contenido in historial:
-            nombre = "Usuario" if rol == "user" else "Mizuki"
-            prompt += f"{nombre}: {contenido}\n"
+            prompt += f"Usuario: {mensaje}\nMizuki:"
 
-        prompt += f"Usuario: {mensaje}\nMizuki:"
+            respuesta = await asyncio.to_thread(
+                ai.models.generate_content,
+                model=MODEL,
+                contents=prompt
+            )
 
-        respuesta = await asyncio.to_thread(
-            ai.models.generate_content,
-            model=MODEL,
-            contents=prompt
-        )
+            texto = (
+                respuesta.text
+                or "No pude generar una respuesta."
+            )
 
-        texto = respuesta.text or "No pude generar una respuesta."
+            await asyncio.to_thread(
+                guardar_mensaje,
+                usuario,
+                "user",
+                mensaje
+            )
 
-        await asyncio.to_thread(
-            guardar_mensaje, usuario, "user", mensaje
-        )
+            await asyncio.to_thread(
+                guardar_mensaje,
+                usuario,
+                "assistant",
+                texto
+            )
 
-        await asyncio.to_thread(
-            guardar_mensaje, usuario, "assistant", texto
-        )
+            for inicio in range(0, len(texto), 1900):
+                await ctx.send(texto[inicio:inicio + 1900])
 
-        for inicio in range(0, len(texto), 1900):
-            await ctx.send(texto[inicio:inicio + 1900])
-
-    except Exception as error:
-        print(f"Error de Mizuki: {error}")
-        await ctx.send(
-            "Tuve un problema al pensar. Inténtalo de nuevo."
-        )
+        except Exception as error:
+            print(f"Error de Mizuki: {error}")
+            await ctx.send(
+                "Tuve un problema al pensar. Inténtalo de nuevo."
+            )
 
 
 # ==========================================
-# CONVERSACION SIN COMANDOS
+# 6. MENSAJES SIN COMANDOS
 # ==========================================
 
 @bot.event
@@ -201,7 +205,7 @@ async def on_message(message):
 
 
 # ==========================================
-# COMANDOS ORIGINALES
+# 7. COMANDOS ORIGINALES
 # ==========================================
 
 @bot.command()
@@ -245,7 +249,7 @@ async def borrarmemoria(ctx, confirmacion=""):
 
 
 # ==========================================
-# MOTOR DE CREACION DE PROYECTOS
+# 8. MOTOR DE CREACION DE PROYECTOS
 # ==========================================
 
 def limpiar_nombre(nombre):
@@ -277,9 +281,7 @@ def extraer_json(texto):
     final = texto.rfind("}")
 
     if inicio == -1 or final == -1:
-        raise ValueError(
-            "La IA no devolvió un JSON válido."
-        )
+        raise ValueError("Gemini no devolvió un JSON válido.")
 
     datos = json.loads(texto[inicio:final + 1])
 
@@ -293,40 +295,40 @@ def generar_archivos(tipo, descripcion):
 
     if tipo == "android":
         instrucciones = """
-Crea una aplicación Android nativa usando Kotlin
-y Jetpack Compose.
+Crea una aplicación Android nativa utilizando
+Kotlin y Jetpack Compose.
 
 Incluye:
 - settings.gradle.kts
 - build.gradle.kts
 - app/build.gradle.kts
-- AndroidManifest.xml
+- app/src/main/AndroidManifest.xml
 - MainActivity.kt
 - Todos los archivos necesarios.
-- README.md con instrucciones de compilación.
+- README.md con instrucciones.
 
-La aplicación debe implementar las funciones solicitadas.
-Utiliza dependencias compatibles entre sí.
+Utiliza versiones compatibles de Gradle y Android.
+Implementa las funciones solicitadas por el usuario.
 """
 
     elif tipo == "2d":
         instrucciones = """
-Crea un videojuego 2D completo usando Godot 4.
+Crea un videojuego 2D utilizando Godot 4.
 
 Incluye:
 - project.godot
 - Escena principal .tscn
 - Scripts GDScript.
 - Escenas adicionales necesarias.
-- Menú o interfaz cuando corresponda.
-- README.md con instrucciones.
+- Interfaz cuando corresponda.
+- README.md.
 
 El juego debe tener mecánicas funcionales.
 """
 
     elif tipo == "3d":
         instrucciones = """
-Crea un videojuego 3D usando Godot 4.
+Crea un videojuego 3D utilizando Godot 4.
 
 Incluye:
 - project.godot
@@ -334,7 +336,7 @@ Incluye:
 - Scripts GDScript.
 - Cámara e iluminación.
 - Escenario y elementos necesarios.
-- README.md con instrucciones.
+- README.md.
 
 El juego debe tener mecánicas funcionales.
 """
@@ -345,9 +347,9 @@ El juego debe tener mecánicas funcionales.
     prompt = f"""
 Eres el motor de programación de Mizuki.
 
-Debes crear un proyecto organizado y funcional.
+Debes crear un proyecto completo y organizado.
 
-TIPO DE PROYECTO:
+TIPO:
 {tipo}
 
 DESCRIPCIÓN DEL USUARIO:
@@ -356,26 +358,27 @@ DESCRIPCIÓN DEL USUARIO:
 INSTRUCCIONES:
 {instrucciones}
 
-REGLAS OBLIGATORIAS:
+REGLAS:
 1. Devuelve exclusivamente JSON válido.
 2. No utilices Markdown.
-3. Incluye la ruta y contenido completo de cada archivo.
-4. No generes rutas absolutas.
+3. Cada archivo debe tener ruta y contenido completo.
+4. No utilices rutas absolutas.
 5. No utilices rutas que contengan '..'.
 6. No generes archivos binarios.
 7. No incluyas contraseñas ni claves API.
-8. No incluyas dependencias innecesarias.
-9. Mantén los archivos organizados.
-10. Incluye todos los archivos esenciales.
+8. No inventes dependencias innecesarias.
+9. Incluye los archivos esenciales.
+10. No omitas archivos por resumir el proyecto.
+11. Mantén el código coherente entre archivos.
 
-FORMATO DE RESPUESTA:
+FORMATO:
 
 {{
   "project_name": "NombreDelProyecto",
   "files": [
     {{
       "path": "README.md",
-      "content": "Contenido completo del archivo"
+      "content": "Contenido completo"
     }}
   ]
 }}
@@ -393,7 +396,7 @@ FORMATO DE RESPUESTA:
 
 
 # ==========================================
-# GUARDAR Y COMPRIMIR PROYECTOS
+# 9. GUARDAR Y COMPRIMIR PROYECTOS
 # ==========================================
 
 def guardar_proyecto(datos, usuario):
@@ -408,11 +411,9 @@ def guardar_proyecto(datos, usuario):
         raise ValueError("El proyecto no contiene archivos.")
 
     if len(archivos) > 30:
-        raise ValueError("Demasiados archivos generados.")
+        raise ValueError("Demasiados archivos.")
 
-    fecha = datetime.now().strftime(
-        "%Y%m%d_%H%M%S"
-    )
+    fecha = datetime.now().strftime("%Y%m%d_%H%M%S")
 
     carpeta = PROJECTS_PATH / (
         f"{usuario}_{nombre}_{fecha}"
@@ -420,93 +421,96 @@ def guardar_proyecto(datos, usuario):
 
     carpeta.mkdir(parents=True, exist_ok=False)
 
-    total = 0
-    rutas_guardadas = set()
-
-    for archivo in archivos:
-
-        if not isinstance(archivo, dict):
-            raise ValueError("Archivo generado incorrectamente.")
-
-        ruta_original = archivo.get("path", "")
-        contenido = archivo.get("content", "")
-
-        if not isinstance(ruta_original, str):
-            raise ValueError("Ruta de archivo inválida.")
-
-        if not isinstance(contenido, str):
-            raise ValueError("Contenido de archivo inválido.")
-
-        ruta = Path(ruta_original)
-
-        if (
-            not ruta_original
-            or ruta.is_absolute()
-            or ".." in ruta.parts
-            or "\\" in ruta_original
-            or ":" in ruta_original
-            or not ruta.parts
-        ):
-            raise ValueError("Ruta de archivo no permitida.")
-
-        if ruta_original in rutas_guardadas:
-            raise ValueError("Hay archivos duplicados.")
-
-        rutas_guardadas.add(ruta_original)
-
-        total += len(contenido.encode("utf-8"))
-
-        if total > 2_000_000:
-            raise ValueError(
-                "El proyecto supera el límite de tamaño."
-            )
-
-        destino = carpeta.joinpath(*ruta.parts)
-
-        destino.parent.mkdir(
-            parents=True,
-            exist_ok=True
-        )
-
-        destino.write_text(
-            contenido,
-            encoding="utf-8"
-        )
-
     zip_path = PROJECTS_PATH / (
         f"{usuario}_{nombre}_{fecha}.zip"
     )
 
-    with zipfile.ZipFile(
-        zip_path,
-        "w",
-        zipfile.ZIP_DEFLATED
-    ) as zip_file:
+    total = 0
+    rutas = set()
 
-        for archivo in carpeta.rglob("*"):
+    try:
+        for archivo in archivos:
 
-            if archivo.is_file():
-                zip_file.write(
-                    archivo,
-                    archivo.relative_to(carpeta)
-                )
+            if not isinstance(archivo, dict):
+                raise ValueError("Archivo inválido.")
 
-    return zip_path, len(rutas_guardadas)
+            ruta_original = archivo.get("path", "")
+            contenido = archivo.get("content", "")
+
+            if (
+                not isinstance(ruta_original, str)
+                or not isinstance(contenido, str)
+            ):
+                raise ValueError("Contenido inválido.")
+
+            ruta = Path(ruta_original)
+
+            if (
+                not ruta_original
+                or ruta.is_absolute()
+                or ".." in ruta.parts
+                or "\\" in ruta_original
+                or ":" in ruta_original
+                or not ruta.parts
+            ):
+                raise ValueError("Ruta no permitida.")
+
+            if ruta_original in rutas:
+                raise ValueError("Archivo duplicado.")
+
+            rutas.add(ruta_original)
+
+            total += len(contenido.encode("utf-8"))
+
+            if total > 2_000_000:
+                raise ValueError("Proyecto demasiado grande.")
+
+            destino = carpeta.joinpath(*ruta.parts)
+
+            destino.parent.mkdir(
+                parents=True,
+                exist_ok=True
+            )
+
+            destino.write_text(
+                contenido,
+                encoding="utf-8"
+            )
+
+        with zipfile.ZipFile(
+            zip_path,
+            "w",
+            zipfile.ZIP_DEFLATED
+        ) as zip_file:
+
+            for archivo in carpeta.rglob("*"):
+                if archivo.is_file():
+                    zip_file.write(
+                        archivo,
+                        archivo.relative_to(carpeta)
+                    )
+
+        return zip_path, len(rutas)
+
+    except Exception:
+        if zip_path.exists():
+            zip_path.unlink()
+
+        raise
 
 
 # ==========================================
-# COMANDOS DE CREACION DE PROYECTOS
+# 10. GENERADOR DE PROYECTOS
 # ==========================================
 
 async def crear_proyecto(ctx, tipo, descripcion):
 
     mensaje = await ctx.send(
         "🛠️ Mizuki está creando tu proyecto. "
-        "Esto puede tardar un poco..."
+        "Espera un momento..."
     )
 
     try:
-
         datos = await asyncio.to_thread(
             generar_archivos,
             tipo,
@@ -552,22 +556,18 @@ async def crear_proyecto(ctx, tipo, descripcion):
         )
 
     except Exception as error:
-
-        print(
-            f"Error creando proyecto: {error}"
-        )
+        print(f"Error creando proyecto: {error}")
 
         await mensaje.edit(
             content=(
-                "❌ No pude completar el proyecto. "
-                "Puede que la IA haya generado un formato "
-                "incorrecto o que el servicio haya fallado."
+                "❌ No pude crear el proyecto. "
+                "Revisa los registros de FadeHost."
             )
         )
 
 
 # ==========================================
-# COMANDO PARA CREAR APPS ANDROID
+# 11. COMANDO PARA APLICACIONES ANDROID
 # ==========================================
 
 @bot.command()
@@ -581,7 +581,7 @@ async def crearapp(ctx, *, descripcion):
 
 
 # ==========================================
-# COMANDO PARA CREAR VIDEOJUEGOS
+# 12. COMANDO PARA VIDEOJUEGOS
 # ==========================================
 
 @bot.command()
@@ -595,13 +595,11 @@ async def creajuego(
     tipo = tipo.lower()
 
     if tipo not in ("2d", "3d"):
-
         await ctx.send(
-            "Usa:\n"
+            "Usa estos formatos:\n"
             "`!creajuego 2d descripción`\n"
             "`!creajuego 3d descripción`"
         )
-
         return
 
     await crear_proyecto(
@@ -612,10 +610,42 @@ async def creajuego(
 
 
 # ==========================================
-# INICIAR BOT
+# 13. COMANDO DE PRUEBA
 # ==========================================
 
 @bot.command()
 async def prueba(ctx):
-    await ctx.send("¡El sistema de comandos funciona!")bot.run(TOKEN)
+    await ctx.send(
+        "✅ El sistema de comandos de Mizuki funciona."
+    )
+
+
+# ==========================================
+# 14. ERRORES DE COMANDOS
+# ==========================================
+
+@bot.event
+async def on_command_error(ctx, error):
+
+    if isinstance(error, commands.CommandNotFound):
+        return
+
+    if isinstance(error, commands.MissingRequiredArgument):
+        await ctx.send(
+            "⚠️ Faltan datos. Escribe el comando y su descripción."
+        )
+        return
+
+    print(f"Error de comando: {error}")
+
+    await ctx.send(
+        "⚠️ Ocurrió un error al ejecutar ese comando."
+    )
+
+
+# ==========================================
+# 15. INICIAR BOT
+# ==========================================
+
+bot.run(TOKEN)
     
