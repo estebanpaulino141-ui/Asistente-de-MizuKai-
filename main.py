@@ -653,7 +653,39 @@ async def on_command_error(ctx, error):
     print(f"Error de comando: {error}")
     await ctx.send("⚠️ Ocurrió un error al ejecutar ese comando.")
 
+@bot.command()
+async def verproyecto(ctx):
+    proyectos = list(
+        PROJECTS_PATH.glob(f"{ctx.author.id}_*.zip")
+    )
 
+    if not proyectos:
+        await ctx.send("No encontré proyectos tuyos.")
+        return
+
+    ultimo = max(
+        proyectos,
+        key=lambda archivo: archivo.stat().st_mtime
+    )
+
+    try:
+        with zipfile.ZipFile(ultimo, "r") as archivo:
+            nombres = archivo.namelist()
+
+        texto = (
+            f"📦 Proyecto: {ultimo.stem}\n"
+            f"📁 Total de archivos: {len(nombres)}\n\n"
+        )
+
+        texto += "\n".join(
+            f"• {nombre}" for nombre in nombres
+        )
+
+        for inicio in range(0, len(texto), 1900):
+            await ctx.send(texto[inicio:inicio + 1900])
+
+    except Exception as error:
+        await ctx.send(f"Error leyendo el ZIP: {error}")
 # ==========================================
 # 15. INICIAR BOT
 # ==========================================
